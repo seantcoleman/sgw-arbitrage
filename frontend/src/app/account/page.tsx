@@ -142,9 +142,11 @@ export default function AccountPage() {
 
   const account = me?.sgw_accounts?.find((a) => a.auth_source === "user") || me?.sgw_accounts?.[0];
   const billing = me?.billing;
+  const isComped = Boolean(billing?.billing_comped);
   const isPro =
-    billing?.plan === "pro" &&
-    ["active", "trialing"].includes(billing.stripe_subscription_status || "");
+    isComped ||
+    (billing?.plan === "pro" &&
+      ["active", "trialing"].includes(billing.stripe_subscription_status || ""));
   const hasCard = Boolean(billing?.has_payment_method);
 
   return (
@@ -169,9 +171,11 @@ export default function AccountPage() {
                 {isPro ? "Pro" : "Standard"}
               </div>
               <div className="text-xs text-zinc-500 mt-0.5">
-                {isPro
-                  ? "0% success fee · monthly subscription"
-                  : `2% of hammer on confirmed wins · billed on the 1st or at $${STANDARD_BILL_AT_USD}`}
+                {isComped
+                  ? "0% success fee"
+                  : isPro
+                    ? "0% success fee · monthly subscription"
+                    : `2% of hammer on confirmed wins · billed on the 1st or at $${STANDARD_BILL_AT_USD}`}
               </div>
               {billing?.billing_blocked && (
                 <div className="text-xs text-red-400 mt-1">

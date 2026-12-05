@@ -1377,6 +1377,8 @@ def get_me(user: RequireUser):
     accounts = db.list_sgw_accounts(user.id)
     billing = db.get_billing_profile(user.id) or {}
     can = db.user_can_snipe(user.id)
+    comped = bool(billing.get("billing_comped"))
+    is_pro = db.profile_is_pro(billing)
     return {
         "id": user.id,
         "email": user.email,
@@ -1384,9 +1386,10 @@ def get_me(user: RequireUser):
         "has_sgw": any(a.get("status") == "active" for a in accounts),
         "postgres": using_postgres(),
         "billing": {
-            "plan": billing.get("plan") or "standard",
+            "plan": "pro" if is_pro else (billing.get("plan") or "standard"),
             "has_payment_method": bool(billing.get("has_payment_method")),
             "billing_blocked": bool(billing.get("billing_blocked")),
+            "billing_comped": comped,
             "stripe_subscription_status": billing.get("stripe_subscription_status"),
             "tos_accepted_at": (
                 billing.get("tos_accepted_at").isoformat()
@@ -1395,10 +1398,7 @@ def get_me(user: RequireUser):
             ),
             "can_snipe": bool(can.get("ok")),
             "can_snipe_reason": can.get("reason"),
-            "success_fee_pct": 0 if (
-                (billing.get("plan") or "") == "pro"
-                and (billing.get("stripe_subscription_status") or "") in ("active", "trialing")
-            ) else 2,
+            "success_fee_pct": 0 if is_pro else 2,
         },
         "win_fees": db.list_win_fees(user.id, limit=20),
     }

@@ -293,6 +293,7 @@ export interface BillingInfo {
   plan: string;
   has_payment_method: boolean;
   billing_blocked: boolean;
+  billing_comped?: boolean;
   stripe_subscription_status: string | null;
   tos_accepted_at: string | null;
   can_snipe: boolean;

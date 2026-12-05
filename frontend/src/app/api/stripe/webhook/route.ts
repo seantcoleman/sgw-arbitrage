@@ -15,6 +15,16 @@ async function userIdFromCustomer(customerId: string): Promise<string | null> {
   return data?.id ?? null;
 }
 
+async function isComped(userId: string): Promise<boolean> {
+  const supabase = createServiceClient();
+  const { data } = await supabase
+    .from("profiles")
+    .select("billing_comped")
+    .eq("id", userId)
+    .maybeSingle();
+  return Boolean(data?.billing_comped);
+}
+
 export async function POST(req: Request) {
   const stripe = getStripe();
   const secret = process.env.STRIPE_WEBHOOK_SECRET;
@@ -52,12 +62,13 @@ export async function POST(req: Request) {
         if (!userId) break;
 
         if (session.mode === "setup") {
+          const comped = await isComped(userId);
           await supabase
             .from("profiles")
             .update({
               has_payment_method: true,
               billing_blocked: false,
-              plan: "standard",
+              plan: comped ? "pro" : "standard",
               updated_at: new Date().toISOString(),
             })
             .eq("id", userId);
@@ -112,10 +123,11 @@ export async function POST(req: Request) {
         if (!userId) break;
 
         const active = ["active", "trialing"].includes(sub.status);
+        const comped = await isComped(userId);
         await supabase
           .from("profiles")
           .update({
-            plan: active ? "pro" : "standard",
+            plan: comped || active ? "pro" : "standard",
             stripe_subscription_id: sub.id,
             stripe_subscription_status: sub.status,
             // canceled/unpaid pro falls back to standard — still need a card

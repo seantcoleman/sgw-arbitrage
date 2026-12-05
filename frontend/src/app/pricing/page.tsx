@@ -53,8 +53,9 @@ export default function PricingPage() {
 
   const billing = me?.billing;
   const isPro =
-    billing?.plan === "pro" &&
-    ["active", "trialing"].includes(billing.stripe_subscription_status || "");
+    Boolean(billing?.billing_comped) ||
+    (billing?.plan === "pro" &&
+      ["active", "trialing"].includes(billing.stripe_subscription_status || ""));
   const hasCard = Boolean(billing?.has_payment_method);
 
   const onClick = async (mode: "setup" | "subscription") => {

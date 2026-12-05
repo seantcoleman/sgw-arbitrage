@@ -1778,18 +1778,30 @@ def get_billing_profile(user_id: UserId) -> Optional[Dict]:
             "billing_blocked": False,
             "stripe_subscription_status": None,
             "stripe_customer_id": None,
+            "billing_comped": False,
         }
     with get_conn() as conn:
         row = conn.execute(
             """
             SELECT id, email, plan, stripe_customer_id, stripe_subscription_id,
                    stripe_subscription_status, has_payment_method, billing_blocked,
-                   tos_accepted_at
+                   billing_comped, tos_accepted_at
             FROM profiles WHERE id = ?
             """,
             (str(user_id),),
         ).fetchone()
     return dict(row) if row else None
+
+
+def profile_is_pro(profile: Optional[Dict]) -> bool:
+    """Pro waives the success fee. A comped account is Pro with no subscription."""
+    if not profile:
+        return False
+    if profile.get("billing_comped"):
+        return True
+    plan = (profile.get("plan") or "").lower()
+    sub = (profile.get("stripe_subscription_status") or "").lower()
+    return plan == "pro" and sub in ("active", "trialing")
 
 
 def accept_tos(user_id: UserId) -> None:
@@ -1816,9 +1828,7 @@ def user_can_snipe(user_id: UserId) -> Dict[str, Any]:
         return {"ok": False, "reason": "Complete billing setup at /pricing"}
     if profile.get("billing_blocked"):
         return {"ok": False, "reason": "Payment past due — update billing at /pricing"}
-    plan = (profile.get("plan") or "standard").lower()
-    sub = (profile.get("stripe_subscription_status") or "").lower()
-    if plan == "pro" and sub in ("active", "trialing"):
+    if profile_is_pro(profile):
         return {"ok": True, "reason": None}
     if profile.get("has_payment_method"):
         return {"ok": True, "reason": None}

@@ -52,9 +52,7 @@ def record_and_maybe_invoice(
         return None
 
     profile = db.get_billing_profile(user_id)
-    plan = (profile or {}).get("plan") or "standard"
-    sub_status = (profile or {}).get("stripe_subscription_status") or ""
-    pro_active = plan == "pro" and sub_status in ("active", "trialing")
+    pro_active = db.profile_is_pro(profile)
 
     hammer_cents = int(round(float(final_price) * 100))
     if pro_active:
