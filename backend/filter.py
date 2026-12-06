@@ -26,12 +26,10 @@ AI_GATEWAY_URL = "https://ai-gateway.vercel.sh/v1/chat/completions"
 AI_GATEWAY_DEFAULT_MODEL = "openai/gpt-5-mini"
 
 JUNK_WORDS = [
-    "lot of", "as is", "as-is", "for parts", "untested", "broken",
-    "damaged", "incomplete", "missing", "cracked", "read desc",
-    "read description", "not working", "parts only", "spares",
-    "no power", "unknown", "unverified", "sold as is",
-    "assorted",
-    "junk drawer", "estate lot",
+    "for parts", "parts only", "spares", "broken",
+    "damaged", "incomplete", "missing", "cracked",
+    "not working", "no power", "read desc", "read description",
+    "unknown", "unverified",
 ]
 
 JUNK_PATTERN = re.compile(
