@@ -9,6 +9,9 @@ backend/.env
 frontend/.env.local
 frontend/.env*.local
 backend/config.json
+backend/sgw_login_gate.json
+backend/sgw_login_gate.json.lock
+backend/sgw_login_gate.json.tmp
 
 # Node
 frontend/node_modules/

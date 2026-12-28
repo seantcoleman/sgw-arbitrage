@@ -19,6 +19,14 @@ from requests.cookies import RequestsCookieJar
 from requests.exceptions import HTTPError
 from requests.models import PreparedRequest, Response
 
+from sgw_login_gate import (
+    BLOCKED_MESSAGE,
+    SgwLoginBlocked,
+    raise_if_blocked,
+    record_blocked,
+    record_ok,
+)
+
 _SHIPPING_COST_PATTERN = re.compile(r"Shipping: \$(\d+\.\d+) \(.*\)<\/span>")
 # Current CalculateShipping HTML is "Shipping: <span ...>$8.58 (GROUND...)</span>".
 _SHIPPING_AMOUNT_PATTERN = re.compile(
@@ -142,6 +150,7 @@ class Shopgoodwill:
         return inner
 
     def login(self, username: str, password: str):
+        raise_if_blocked()
         login_params = {
             "browser": "firefox",
             "remember": False,
@@ -153,12 +162,20 @@ class Shopgoodwill:
         self.shopgoodwill_session.hooks["response"] = None
         self.shopgoodwill_session.get(Shopgoodwill.LOGIN_PAGE_URL)
         self.shopgoodwill_session.hooks["response"] = self.shopgoodwill_err_hook
-        res_json = self.shopgoodwill_session.post(
-            Shopgoodwill.API_ROOT + "/SignIn/Login", json=login_params
-        ).json()
+        try:
+            res_json = self.shopgoodwill_session.post(
+                Shopgoodwill.API_ROOT + "/SignIn/Login", json=login_params
+            ).json()
+        except HTTPError as e:
+            status = e.response.status_code if e.response is not None else None
+            if status == 403:
+                record_blocked()
+                raise SgwLoginBlocked(BLOCKED_MESSAGE) from e
+            raise
         if res_json["message"] == Shopgoodwill.INVALID_AUTH_MESSAGE:
             raise Exception("Invalid credentials")
         self.shopgoodwill_session.headers["Authorization"] = f"Bearer {res_json['accessToken']}"
+        record_ok()
         return True
 
     @requires_auth

@@ -171,6 +171,7 @@ const STATUS_STYLE: Record<string, { bg: string; text: string; dot: string }> = 
 
 export default function WatchlistPage() {
   const [hasSgw, setHasSgw] = useState<boolean | null>(null);
+  const [sgwLoginBlocked, setSgwLoginBlocked] = useState<string | null>(null);
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>([]);
   const [sniperRunning, setSniperRunning] = useState(false);
   const [snipeSeconds, setSnipeSeconds] = useState<number | null>(null);
@@ -208,7 +209,15 @@ export default function WatchlistPage() {
       ]);
       if (stopped) return;
       if (settings) setSnipeSeconds(Number(settings.snipe_seconds_before));
-      if (me) setHasSgw(!!me.has_sgw);
+      if (me) {
+        setHasSgw(!!me.has_sgw);
+        setSgwLoginBlocked(
+          me.sgw_login_blocked
+            ? me.sgw_login_blocked_message ||
+                "ShopGoodwill blocked the login. Connecting, Favorites, and sniping will fail until that lifts. We will recheck later."
+            : null
+        );
+      }
     };
 
     const loadQueue = async (force = false) => {
@@ -717,6 +726,12 @@ export default function WatchlistPage() {
   return (
     <div>
       {/* Header */}
+      {sgwLoginBlocked && (
+        <div className="mb-6 rounded-2xl border border-red-800/50 bg-red-950/40 px-4 py-4">
+          <p className="text-sm font-semibold text-red-100">ShopGoodwill blocked the login</p>
+          <p className="mt-1 text-sm text-red-200/80">{sgwLoginBlocked}</p>
+        </div>
+      )}
       {hasSgw === false && (
         <div className="mb-6 rounded-2xl border border-amber-800/40 bg-amber-950/30 px-4 py-4">
           <p className="text-sm font-semibold text-amber-100">Connect ShopGoodwill to start sniping</p>

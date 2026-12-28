@@ -31,6 +31,7 @@ import ebay
 import profit as profit_calc
 import search_term
 import shopgoodwill
+from sgw_login_gate import BLOCKED_MESSAGE, SgwLoginBlocked, is_blocked, is_blocked_error
 from auth import RequireUser
 from db_conn import using_postgres
 from rate_limit import check_rate_limit
@@ -1124,6 +1125,9 @@ def _bidder_is_us(winner: Optional[str], username: str) -> bool:
 
 def _check_bid_results() -> None:
     """Resolve watchlist outcomes for every owner, each with their own SGW login."""
+    if is_blocked():
+        logger.warning(f"Win-check skipped: {BLOCKED_MESSAGE}")
+        return
     owners = db.list_watchlist_user_ids()
     if not owners:
         # Single-tenant / SQLite: one env-backed account owns the whole watchlist
@@ -1153,6 +1157,11 @@ def _check_bid_results_for_owner(user_id: Optional[str]) -> None:
             _get_sgw_client_for_user(user_id) if user_id is not None else _get_sgw_client()
         )
     except Exception as e:
+        if is_blocked_error(e):
+            logger.warning(
+                f"Win-check skipped for {user_id or 'owner'}: {BLOCKED_MESSAGE}"
+            )
+            return
         logger.error(f"Win-check: could not create SGW client for {user_id or 'owner'}: {e}")
         return
 
@@ -1307,7 +1316,10 @@ def _get_sgw_client() -> shopgoodwill.Shopgoodwill:
             "username": os.getenv("SGW_USERNAME", ""),
             "password": os.getenv("SGW_PASSWORD", ""),
         }
-    return shopgoodwill.Shopgoodwill(auth_info)
+    try:
+        return shopgoodwill.Shopgoodwill(auth_info)
+    except SgwLoginBlocked as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
 
 
 def _get_sgw_client_for_account(account_id: int) -> shopgoodwill.Shopgoodwill:
@@ -1336,7 +1348,10 @@ def _get_sgw_client_for_account(account_id: int) -> shopgoodwill.Shopgoodwill:
             )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Could not decrypt SGW credentials: {e}")
-    return shopgoodwill.Shopgoodwill({"username": username, "password": password})
+    try:
+        return shopgoodwill.Shopgoodwill({"username": username, "password": password})
+    except SgwLoginBlocked as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
 
 
 def _get_sgw_client_for_user(user_id) -> shopgoodwill.Shopgoodwill:
@@ -1384,6 +1399,8 @@ def get_me(user: RequireUser):
         "email": user.email,
         "sgw_accounts": accounts,
         "has_sgw": any(a.get("status") == "active" for a in accounts),
+        "sgw_login_blocked": is_blocked(),
+        "sgw_login_blocked_message": BLOCKED_MESSAGE if is_blocked() else None,
         "postgres": using_postgres(),
         "billing": {
             "plan": "pro" if is_pro else (billing.get("plan") or "standard"),
@@ -1431,6 +1448,8 @@ def list_my_sgw_accounts(user: RequireUser):
 @app.post("/account/sgw")
 def connect_sgw_account(req: SgwConnectRequest, user: RequireUser):
     """Encrypt + store SGW credentials after a live test login."""
+    if is_blocked():
+        raise HTTPException(status_code=503, detail=BLOCKED_MESSAGE)
     check_rate_limit(user.id, "sgw_connect", limit=5, window_seconds=3600)
     db.ensure_user_profile(user.id, user.email)
     username = (req.username or "").strip()
@@ -1443,7 +1462,11 @@ def connect_sgw_account(req: SgwConnectRequest, user: RequireUser):
         client = shopgoodwill.Shopgoodwill({"username": username, "password": password})
         # Cheap authenticated call
         client.get_favorites()
+    except SgwLoginBlocked as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except Exception as e:
+        if is_blocked_error(e):
+            raise HTTPException(status_code=503, detail=BLOCKED_MESSAGE) from e
         raise HTTPException(status_code=400, detail=f"ShopGoodwill login failed: {e}")
 
     try:
@@ -1475,6 +1498,8 @@ def connect_sgw_account(req: SgwConnectRequest, user: RequireUser):
 
 @app.post("/account/sgw/{account_id}/verify")
 def verify_sgw_account(account_id: int, user: RequireUser):
+    if is_blocked():
+        raise HTTPException(status_code=503, detail=BLOCKED_MESSAGE)
     check_rate_limit(user.id, "sgw_verify", limit=10, window_seconds=3600)
     accounts = {a["id"]: a for a in db.list_sgw_accounts(user.id)}
     if account_id not in accounts:
@@ -1484,12 +1509,19 @@ def verify_sgw_account(account_id: int, user: RequireUser):
         client.get_favorites()
         db.mark_sgw_account_verified(account_id, True)
         return {"success": True, "status": "active"}
+    except HTTPException:
+        raise
+    except SgwLoginBlocked as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except Exception as e:
-        # Manual verify: only lock the account out on real auth failures
+        # Manual verify: only lock the account out on real auth failures.
+        # A ShopGoodwill WAF 403 is not a bad password.
         msg = str(e)
+        if is_blocked_error(e):
+            raise HTTPException(status_code=503, detail=BLOCKED_MESSAGE) from e
         auth_fail = any(
             n in msg.lower()
-            for n in ("invalid credentials", "invalid auth", "unauthorized", "401", "403")
+            for n in ("invalid credentials", "invalid auth", "unauthorized", "401")
         )
         if auth_fail:
             db.mark_sgw_account_verified(account_id, False, msg[:300])
@@ -1660,7 +1692,11 @@ def get_all_favorites(user: RequireUser):
         raw_favorites = sgw.get_favorites()
     except HTTPException:
         raise
+    except SgwLoginBlocked as e:
+        raise HTTPException(status_code=503, detail=str(e)) from e
     except Exception as e:
+        if is_blocked_error(e):
+            raise HTTPException(status_code=503, detail=BLOCKED_MESSAGE) from e
         logger.error(f"Failed to fetch SGW favorites: {e}")
         raise HTTPException(status_code=502, detail=f"Could not reach SGW: {e}")
 

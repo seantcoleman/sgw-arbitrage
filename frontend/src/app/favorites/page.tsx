@@ -357,7 +357,11 @@ export default function FavoritesPage() {
           ? (e as { status?: number }).status
           : undefined;
       const message = e instanceof Error ? e.message : "Failed to load favorites";
-      if (status === 400 && /shopgoodwill|connect/i.test(message)) {
+      if (/blocked the login/i.test(message) || /403.*SignIn\/Login/i.test(message)) {
+        setError(
+          "ShopGoodwill blocked the login. Connecting, Favorites, and sniping will fail until that lifts. We will recheck later."
+        );
+      } else if (status === 400 && /shopgoodwill|connect/i.test(message)) {
         setError(message);
       } else if (!status || status >= 500) {
         setError("Cannot reach ShopGoodwill right now — try again in a minute.");

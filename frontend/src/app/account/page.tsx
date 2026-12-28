@@ -162,6 +162,15 @@ export default function AccountPage() {
       <p className="text-sm text-zinc-500 mb-8">
         {email || me?.email || "Signed in"} · billing & ShopGoodwill credentials
       </p>
+      {me?.sgw_login_blocked && (
+        <div className="mb-4 rounded-2xl border border-red-800/50 bg-red-950/40 px-4 py-3">
+          <p className="text-sm font-semibold text-red-100">ShopGoodwill blocked the login</p>
+          <p className="mt-1 text-sm text-red-200/80">
+            {me.sgw_login_blocked_message ||
+              "Connecting, Favorites, and sniping will fail until that lifts. We will recheck later."}
+          </p>
+        </div>
+      )}
       {me && !me.has_sgw && (
         <div className="mb-4 rounded-2xl border border-amber-800/40 bg-amber-950/30 px-4 py-3">
           <p className="text-sm font-semibold text-amber-100">Next step: connect ShopGoodwill</p>

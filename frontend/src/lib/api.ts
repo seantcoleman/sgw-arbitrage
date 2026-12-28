@@ -316,6 +316,8 @@ export interface MeResponse {
   email: string | null;
   sgw_accounts: SgwAccountSummary[];
   has_sgw: boolean;
+  sgw_login_blocked?: boolean;
+  sgw_login_blocked_message?: string | null;
   postgres: boolean;
   billing?: BillingInfo;
   win_fees?: WinFee[];

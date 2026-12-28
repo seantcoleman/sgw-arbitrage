@@ -29,6 +29,7 @@ from requests.models import Response
 
 import db
 import shopgoodwill
+from sgw_login_gate import BLOCKED_MESSAGE, SgwLoginBlocked, is_blocked_error
 
 
 def get_timedelta_to_time(
@@ -197,6 +198,8 @@ class BidSniper:
     def _is_auth_failure(exc: BaseException) -> bool:
         """True only for credential failures — not transient SGW outages (5xx/timeouts)."""
         msg = str(exc).lower()
+        if is_blocked_error(exc):
+            return False
         return any(
             needle in msg
             for needle in (
@@ -204,7 +207,6 @@ class BidSniper:
                 "invalid auth",
                 "unauthorized",
                 "401",
-                "403",
             )
         )
 
@@ -1026,8 +1028,22 @@ def main():
     args = parse_args()
     with open(args.config, "r") as f:
         config = json.load(f)
-    bid_sniper = BidSniper(config, args.dry_run)
-    bid_sniper.start()
+    logging.basicConfig(level=logging.INFO)
+    logger = logging.getLogger("shopgoodwill_bid_sniper")
+    while True:
+        try:
+            bid_sniper = BidSniper(config, args.dry_run)
+            bid_sniper.start()
+            return
+        except SgwLoginBlocked:
+            logger.error(BLOCKED_MESSAGE)
+            time.sleep(60)
+        except Exception as e:
+            if is_blocked_error(e):
+                logger.error(BLOCKED_MESSAGE)
+                time.sleep(60)
+                continue
+            raise
 
 
 if __name__ == "__main__":
