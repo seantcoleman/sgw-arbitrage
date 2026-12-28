@@ -717,6 +717,21 @@ export default function WatchlistPage() {
   return (
     <div>
       {/* Header */}
+      {hasSgw === false && (
+        <div className="mb-6 rounded-2xl border border-amber-800/40 bg-amber-950/30 px-4 py-4">
+          <p className="text-sm font-semibold text-amber-100">Connect ShopGoodwill to start sniping</p>
+          <p className="mt-1 text-sm text-amber-200/80">
+            Your BuzzerBidder account is ready. Add your ShopGoodwill login so we can place the bids you queue.
+          </p>
+          <Link
+            href="/account"
+            className="mt-3 inline-block rounded-lg bg-emerald-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-emerald-500"
+          >
+            Connect ShopGoodwill
+          </Link>
+        </div>
+      )}
+
       <div className="flex items-start justify-between mb-6 gap-4">
         <div>
           <h1 className="text-3xl font-black text-zinc-100 tracking-tight">Watchlist</h1>

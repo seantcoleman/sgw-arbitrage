@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
 import toast from "react-hot-toast";
 import {
@@ -27,6 +28,7 @@ async function openPortal() {
 }
 
 export default function AccountPage() {
+  const router = useRouter();
   const [me, setMe] = useState<MeResponse | null>(null);
   const [email, setEmail] = useState<string | null>(null);
   const [username, setUsername] = useState("");
@@ -68,9 +70,14 @@ export default function AccountPage() {
     e.preventDefault();
     setLoading(true);
     try {
+      const firstConnect = !me?.has_sgw;
       await connectSgwAccount(username, password);
       setPassword("");
       toast.success("ShopGoodwill connected");
+      if (firstConnect) {
+        router.replace("/watchlist");
+        return;
+      }
       await refresh();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Connect failed");
@@ -155,6 +162,110 @@ export default function AccountPage() {
       <p className="text-sm text-zinc-500 mb-8">
         {email || me?.email || "Signed in"} · billing & ShopGoodwill credentials
       </p>
+      {me && !me.has_sgw && (
+        <div className="mb-4 rounded-2xl border border-amber-800/40 bg-amber-950/30 px-4 py-3">
+          <p className="text-sm font-semibold text-amber-100">Next step: connect ShopGoodwill</p>
+          <p className="mt-1 text-sm text-amber-200/80">
+            We use this login only to place the bids you queue. It is encrypted at rest, and the password is not shown again after you save it.
+          </p>
+        </div>
+      )}
+
+      <div className="bg-zinc-900 border border-zinc-800 rounded-2xl mb-4 overflow-hidden">
+        <div className="px-5 py-4 border-b border-zinc-800">
+          <h2 className="text-sm font-semibold text-zinc-100">ShopGoodwill login</h2>
+          <p className="text-xs text-zinc-500 mt-0.5">
+            Encrypted at rest (AES-256-GCM). Key stays on the bidding server. Password is not shown
+            after save.
+          </p>
+        </div>
+        <div className="px-5 py-4 space-y-4">
+          {account ? (
+            <div className="flex items-center justify-between gap-3 text-sm">
+              <div>
+                <div className="text-zinc-200 font-medium">{account.label}</div>
+                <div className="text-xs text-zinc-500 mt-0.5">
+                  Status:{" "}
+                  <span
+                    className={
+                      account.status === "active" ? "text-emerald-400" : "text-amber-400"
+                    }
+                  >
+                    {account.status}
+                  </span>
+                  {account.last_verified_at
+                    ? ` · verified ${new Date(account.last_verified_at).toLocaleString()}`
+                    : ""}
+                </div>
+                {account.last_error && (
+                  <div className="text-xs text-red-400 mt-1">{account.last_error}</div>
+                )}
+              </div>
+              <div className="flex flex-col gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await verifySgwAccount(account.id);
+                      toast.success("Still valid");
+                      await refresh();
+                    } catch (err: unknown) {
+                      toast.error(err instanceof Error ? err.message : "Verify failed");
+                      await refresh();
+                    }
+                  }}
+                  className="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 text-zinc-300 hover:text-zinc-100"
+                >
+                  Re-check
+                </button>
+                <button
+                  type="button"
+                  disabled={disconnecting}
+                  onClick={disconnect}
+                  className="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 text-zinc-400 hover:text-red-300 disabled:opacity-50"
+                >
+                  {disconnecting ? "Disconnecting…" : "Disconnect"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-sm text-amber-400/90">
+              Enter the ShopGoodwill username and password you use to bid. We verify the login before saving it.
+            </p>
+          )}
+
+          <form onSubmit={connect} className="space-y-3 pt-2 border-t border-zinc-800">
+            <p className="text-xs text-zinc-500">
+              {account ? "Update credentials" : "Add credentials"}
+            </p>
+            <input
+              type="text"
+              required
+              autoComplete="username"
+              placeholder="ShopGoodwill username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-zinc-100"
+            />
+            <input
+              type="password"
+              required
+              autoComplete="current-password"
+              placeholder="ShopGoodwill password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-zinc-100"
+            />
+            <button
+              type="submit"
+              disabled={loading}
+              className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-semibold rounded-xl px-4 py-2"
+            >
+              {loading ? "Testing login…" : account ? "Update & verify" : "Connect account"}
+            </button>
+          </form>
+        </div>
+      </div>
 
       <div className="bg-zinc-900 border border-zinc-800 rounded-2xl mb-4 overflow-hidden">
         <div className="px-5 py-4 border-b border-zinc-800">
@@ -242,105 +353,6 @@ export default function AccountPage() {
               </div>
             );
           })()}
-        </div>
-      </div>
-
-      <div className="bg-zinc-900 border border-zinc-800 rounded-2xl mb-4 overflow-hidden">
-        <div className="px-5 py-4 border-b border-zinc-800">
-          <h2 className="text-sm font-semibold text-zinc-100">ShopGoodwill login</h2>
-          <p className="text-xs text-zinc-500 mt-0.5">
-            Encrypted at rest (AES-256-GCM). Key stays on the bidding server. Password is not shown
-            after save.
-          </p>
-        </div>
-        <div className="px-5 py-4 space-y-4">
-          {account ? (
-            <div className="flex items-center justify-between gap-3 text-sm">
-              <div>
-                <div className="text-zinc-200 font-medium">{account.label}</div>
-                <div className="text-xs text-zinc-500 mt-0.5">
-                  Status:{" "}
-                  <span
-                    className={
-                      account.status === "active" ? "text-emerald-400" : "text-amber-400"
-                    }
-                  >
-                    {account.status}
-                  </span>
-                  {account.last_verified_at
-                    ? ` · verified ${new Date(account.last_verified_at).toLocaleString()}`
-                    : ""}
-                </div>
-                {account.last_error && (
-                  <div className="text-xs text-red-400 mt-1">{account.last_error}</div>
-                )}
-              </div>
-              <div className="flex flex-col gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      await verifySgwAccount(account.id);
-                      toast.success("Still valid");
-                      await refresh();
-                    } catch (err: unknown) {
-                      toast.error(err instanceof Error ? err.message : "Verify failed");
-                      await refresh();
-                    }
-                  }}
-                  className="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 text-zinc-300 hover:text-zinc-100"
-                >
-                  Re-check
-                </button>
-                <button
-                  type="button"
-                  disabled={disconnecting}
-                  onClick={disconnect}
-                  className="text-xs px-3 py-1.5 rounded-lg bg-zinc-800 text-zinc-400 hover:text-red-300 disabled:opacity-50"
-                >
-                  {disconnecting ? "Disconnecting…" : "Disconnect"}
-                </button>
-              </div>
-            </div>
-          ) : (
-            <p className="text-sm text-amber-400/90">
-              Connect SGW before adding watchlist snipes.{" "}
-              <Link href="/watchlist" className="underline">
-                Watchlist
-              </Link>
-            </p>
-          )}
-
-          <form onSubmit={connect} className="space-y-3 pt-2 border-t border-zinc-800">
-            <p className="text-xs text-zinc-500">
-              {account ? "Update credentials" : "Add credentials"}
-            </p>
-            <input
-              type="text"
-              required
-              autoComplete="username"
-              placeholder="ShopGoodwill username"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-zinc-100"
-            />
-            <input
-              type="password"
-              required
-              autoComplete="current-password"
-              placeholder="ShopGoodwill password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-sm text-zinc-100"
-            />
-            <button
-              type="submit"
-              disabled={loading}
-              className="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-sm font-semibold rounded-xl px-4 py-2"
-            >
-              {loading ? "Testing login…" : account ? "Update & verify" : "Connect account"}
-            </button>
-          </form>
         </div>
       </div>
 

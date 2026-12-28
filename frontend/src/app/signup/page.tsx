@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import toast from "react-hot-toast";
 import { acquisitionMetadata, readAcquisitionCookie } from "@/lib/acquisition";
+import { confirmRedirectUrl } from "@/lib/auth-redirect";
 import { authConfigured, createClient } from "@/lib/supabase/client";
 
 export default function SignupPage() {
@@ -13,6 +14,8 @@ export default function SignupPage() {
   const [password, setPassword] = useState("");
   const [acceptedTos, setAcceptedTos] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [pendingEmail, setPendingEmail] = useState<string | null>(null);
+  const [resending, setResending] = useState(false);
 
   if (!authConfigured()) {
     return (
@@ -24,6 +27,25 @@ export default function SignupPage() {
       </div>
     );
   }
+
+  const resendConfirmation = async () => {
+    if (!pendingEmail) return;
+    setResending(true);
+    try {
+      const supabase = createClient();
+      const { error } = await supabase.auth.resend({
+        type: "signup",
+        email: pendingEmail,
+        options: { emailRedirectTo: confirmRedirectUrl(window.location.origin) },
+      });
+      if (error) throw error;
+      toast.success("Confirmation email sent");
+    } catch (err: unknown) {
+      toast.error(err instanceof Error ? err.message : "Could not resend the email");
+    } finally {
+      setResending(false);
+    }
+  };
 
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -39,7 +61,7 @@ export default function SignupPage() {
         email,
         password,
         options: {
-          emailRedirectTo: `${origin}/auth/callback`,
+          emailRedirectTo: confirmRedirectUrl(origin),
           data: {
             tos_accepted: true,
             tos_accepted_at: new Date().toISOString(),
@@ -64,11 +86,10 @@ export default function SignupPage() {
           /* profile trigger still creates the row; tos stamped on next /me */
         }
         toast.success("Account created");
-        router.replace("/pricing");
+        router.replace("/account");
         router.refresh();
       } else {
-        toast.success("Check your email to confirm your account");
-        router.replace("/login");
+        setPendingEmail(email);
       }
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : "Sign up failed");
@@ -76,6 +97,32 @@ export default function SignupPage() {
       setLoading(false);
     }
   };
+
+  if (pendingEmail) {
+    return (
+      <div className="max-w-md mx-auto mt-12">
+        <h1 className="text-3xl font-black text-zinc-100 tracking-tight mb-2">Check your email</h1>
+        <p className="text-sm text-zinc-400 mb-6">
+          We sent a confirmation link to <span className="text-zinc-200">{pendingEmail}</span>.
+          Open the newest email. An earlier link stops working if you request another one.
+        </p>
+        <button
+          type="button"
+          onClick={() => void resendConfirmation()}
+          disabled={resending}
+          className="w-full bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold rounded-xl py-2.5 text-sm transition-colors"
+        >
+          {resending ? "Sending…" : "Resend confirmation email"}
+        </button>
+        <p className="mt-6 text-center text-xs text-zinc-600">
+          Already confirmed?{" "}
+          <Link href="/login" className="text-emerald-400 hover:underline">
+            Sign in
+          </Link>
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-md mx-auto mt-12">
