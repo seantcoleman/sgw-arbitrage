@@ -28,6 +28,7 @@ from requests.exceptions import HTTPError, RequestException, Timeout
 from requests.models import Response
 
 import db
+import sgw_client_cache
 import shopgoodwill
 from sgw_login_gate import BLOCKED_MESSAGE, SgwLoginBlocked, is_blocked_error
 
@@ -82,10 +83,19 @@ class BidSniper:
             self.logger.setLevel(logging_conf.get("log_level", logging.INFO))
 
         if config["auth_info"].get("auth_type", "universal") == "command_bid":
-            self.shopgoodwill_client = shopgoodwill.Shopgoodwill(config["auth_info"]["command_account"])
-            self.bid_shopgoodwill_client = shopgoodwill.Shopgoodwill(config["auth_info"]["bid_account"])
+            self.shopgoodwill_client = sgw_client_cache.get_client(
+                "worker-command",
+                lambda: shopgoodwill.Shopgoodwill(config["auth_info"]["command_account"]),
+            )
+            self.bid_shopgoodwill_client = sgw_client_cache.get_client(
+                "worker-bid",
+                lambda: shopgoodwill.Shopgoodwill(config["auth_info"]["bid_account"]),
+            )
         else:
-            self.shopgoodwill_client = shopgoodwill.Shopgoodwill(config["auth_info"])
+            self.shopgoodwill_client = sgw_client_cache.get_client(
+                "worker-default",
+                lambda: shopgoodwill.Shopgoodwill(config["auth_info"]),
+            )
             self.bid_shopgoodwill_client = self.shopgoodwill_client
 
         self.shopgoodwill_client.shopgoodwill_session.hooks["response"] = self.outage_check_hook
@@ -114,11 +124,6 @@ class BidSniper:
         self.bids_placed: set[int] = set()
         self.in_flight_jobs: set[int] = set()
         self.worker_id = os.getenv("WORKER_ID") or f"{socket.gethostname()}:{os.getpid()}"
-        # Per-account SGW client cache: account_id -> (client, expires_at)
-        self._account_clients: Dict[int, tuple] = {}
-        self._account_client_ttl = int(
-            self.config.get("bid_sniper", {}).get("account_session_ttl_seconds", 900)
-        )
         self._last_reverify_sweep = 0.0
         self._reverify_interval = int(
             self.config.get("bid_sniper", {}).get("sgw_reverify_interval_seconds", 3600)
@@ -228,13 +233,13 @@ class BidSniper:
                 if self._is_auth_failure(e):
                     db.mark_sgw_account_verified(account_id, False, str(e)[:300])
                     self.logger.error(f"SGW account {account_id} re-verify failed (auth): {e}")
-                    self._account_clients.pop(account_id, None)
+                    sgw_client_cache.invalidate(f"account:{account_id}")
                 else:
                     # Leave status alone — a 503 must not lock users out of Favorites.
                     self.logger.warning(
                         f"SGW account {account_id} re-verify hit transient error (kept active): {e}"
                     )
-                    self._account_clients.pop(account_id, None)
+                    sgw_client_cache.invalidate(f"account:{account_id}")
 
     def update_favorites_cache(self, max_cache_time: int) -> None:
         age = (
@@ -670,17 +675,13 @@ class BidSniper:
         if account_id is None:
             return self.bid_shopgoodwill_client
 
-        now = datetime.datetime.now(datetime.timezone.utc).timestamp()
-        cached = self._account_clients.get(account_id)
-        if cached and cached[1] > now:
-            return cached[0]
-
         try:
             import crypto_creds
             acct = db.get_sgw_account_secrets(account_id)
             if not acct or acct.get("auth_source") == "env" or not acct.get("encrypted_username"):
-                client = self.bid_shopgoodwill_client
-            else:
+                return self.bid_shopgoodwill_client
+
+            def factory():
                 raw = crypto_creds.decrypt_secret(
                     acct["encrypted_username"],
                     acct["nonce"],
@@ -700,8 +701,9 @@ class BidSniper:
                     }
                 client = shopgoodwill.Shopgoodwill(auth)
                 client.shopgoodwill_session.hooks["response"] = self.outage_check_hook
-            self._account_clients[account_id] = (client, now + self._account_client_ttl)
-            return client
+                return client
+
+            return sgw_client_cache.get_client(f"account:{account_id}", factory)
         except Exception as e:
             self.logger.error(f"Could not load SGW client for account {account_id}: {e}")
             return self.bid_shopgoodwill_client

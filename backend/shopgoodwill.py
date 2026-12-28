@@ -6,7 +6,10 @@ Original author: Scott Conway — https://github.com/scottmconway/shopgoodwill-s
 import base64
 import datetime
 import json
+import logging
+import os
 import re
+import time
 import urllib.parse
 from copy import deepcopy  # kept for any external callers
 from typing import Dict, List, Optional, Tuple
@@ -34,6 +37,29 @@ _SHIPPING_AMOUNT_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _SGW_BUYERAPI_DOMAIN = "buyerapi.shopgoodwill.com"
+_SESSION_TTL_SECONDS = 45 * 60
+_SESSION_EXPIRY_SKEW_SECONDS = 120
+logger = logging.getLogger(__name__)
+
+
+def session_ttl_seconds() -> int:
+    raw = os.getenv("SGW_SESSION_TTL_SECONDS", str(_SESSION_TTL_SECONDS))
+    try:
+        return max(60, int(raw))
+    except ValueError:
+        return _SESSION_TTL_SECONDS
+
+
+def jwt_expiry(token: str) -> Optional[float]:
+    """Read a JWT exp claim without verifying the signature."""
+    try:
+        payload = token.split(".")[1]
+        padded = payload + ("=" * (-len(payload) % 4))
+        data = json.loads(base64.urlsafe_b64decode(padded.encode()))
+        exp = data.get("exp")
+        return float(exp) if exp is not None else None
+    except Exception:
+        return None
 
 
 def bidder_is_us(winner: Optional[str], username: str) -> bool:
@@ -62,9 +88,26 @@ _DEFAULT_TIMEOUT = (5, 20)
 class TimeoutSession(requests.Session):
     """requests.Session that always applies a default timeout."""
 
+    owner: Optional["Shopgoodwill"] = None
+
     def request(self, *args, **kwargs):
         kwargs.setdefault("timeout", _DEFAULT_TIMEOUT)
-        return super().request(*args, **kwargs)
+        retried = bool(kwargs.pop("_sgw_retried", False))
+        try:
+            return super().request(*args, **kwargs)
+        except HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            owner = self.owner
+            if (
+                status == 401
+                and not retried
+                and owner is not None
+                and owner.can_relogin()
+            ):
+                owner.relogin()
+                kwargs["_sgw_retried"] = True
+                return self.request(*args, **kwargs)
+            raise
 
 
 class IgnoreBuyerApiCookieJar(RequestsCookieJar):
@@ -92,17 +135,22 @@ class Shopgoodwill:
         # Bidder name this session acts as — used to recognize our own bids
         self.username: str = ((auth_info or {}).get("username") or "").strip().lower()
         self.shopgoodwill_session = TimeoutSession()
+        self.shopgoodwill_session.owner = self
         self.shopgoodwill_session.cookies = IgnoreBuyerApiCookieJar()
         self.shopgoodwill_session.headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 6.1; WOW64; rv:12.0) Gecko/20100101 Firefox/12.0"
         }
         self.shopgoodwill_session.hooks["response"] = self.shopgoodwill_err_hook
         self.logged_in = False
+        self._auth_info = dict(auth_info) if auth_info else None
+        self._logging_in = False
+        self.session_expires_at = 0.0
 
         if auth_info:
             access_token = auth_info.get("access_token", None)
             if access_token and self.access_token_is_valid(access_token):
                 self.shopgoodwill_session.headers["Authorization"] = f"Bearer {access_token}"
+                self._remember_session_expiry(access_token)
             else:
                 if "encrypted_username" in auth_info and "encrypted_password" in auth_info:
                     self.login(auth_info["encrypted_username"], auth_info["encrypted_password"])
@@ -149,6 +197,38 @@ class Shopgoodwill:
             return func(self, *args, **kwargs)
         return inner
 
+    def can_relogin(self) -> bool:
+        if self._logging_in or not self._auth_info:
+            return False
+        auth = self._auth_info
+        return bool(
+            (auth.get("username") and auth.get("password"))
+            or (auth.get("encrypted_username") and auth.get("encrypted_password"))
+        )
+
+    def relogin(self) -> None:
+        auth = self._auth_info or {}
+        if auth.get("encrypted_username") and auth.get("encrypted_password"):
+            self.login(auth["encrypted_username"], auth["encrypted_password"])
+        elif auth.get("username") and auth.get("password"):
+            self.login(
+                self._encrypt_login_value(auth["username"]),
+                self._encrypt_login_value(auth["password"]),
+            )
+        else:
+            raise Exception("Invalid auth_info provided!")
+        self.logged_in = True
+
+    def _remember_session_expiry(self, token: Optional[str] = None) -> None:
+        if not token:
+            header = self.shopgoodwill_session.headers.get("Authorization") or ""
+            token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+        exp = jwt_expiry(token) if token else None
+        if exp:
+            self.session_expires_at = exp - _SESSION_EXPIRY_SKEW_SECONDS
+        else:
+            self.session_expires_at = time.time() + session_ttl_seconds()
+
     def login(self, username: str, password: str):
         raise_if_blocked()
         login_params = {
@@ -159,24 +239,32 @@ class Shopgoodwill:
             "username": username,
             "password": password,
         }
+        self._logging_in = True
         self.shopgoodwill_session.hooks["response"] = None
-        self.shopgoodwill_session.get(Shopgoodwill.LOGIN_PAGE_URL)
-        self.shopgoodwill_session.hooks["response"] = self.shopgoodwill_err_hook
         try:
-            res_json = self.shopgoodwill_session.post(
-                Shopgoodwill.API_ROOT + "/SignIn/Login", json=login_params
-            ).json()
-        except HTTPError as e:
-            status = e.response.status_code if e.response is not None else None
-            if status == 403:
-                record_blocked()
-                raise SgwLoginBlocked(BLOCKED_MESSAGE) from e
-            raise
-        if res_json["message"] == Shopgoodwill.INVALID_AUTH_MESSAGE:
-            raise Exception("Invalid credentials")
-        self.shopgoodwill_session.headers["Authorization"] = f"Bearer {res_json['accessToken']}"
-        record_ok()
-        return True
+            self.shopgoodwill_session.get(Shopgoodwill.LOGIN_PAGE_URL)
+            self.shopgoodwill_session.hooks["response"] = self.shopgoodwill_err_hook
+            try:
+                res_json = self.shopgoodwill_session.post(
+                    Shopgoodwill.API_ROOT + "/SignIn/Login", json=login_params
+                ).json()
+            except HTTPError as e:
+                status = e.response.status_code if e.response is not None else None
+                if status == 403:
+                    record_blocked()
+                    raise SgwLoginBlocked(BLOCKED_MESSAGE) from e
+                raise
+            if res_json["message"] == Shopgoodwill.INVALID_AUTH_MESSAGE:
+                raise Exception("Invalid credentials")
+            token = res_json["accessToken"]
+            self.shopgoodwill_session.headers["Authorization"] = f"Bearer {token}"
+            self._remember_session_expiry(token)
+            record_ok()
+            logger.info("ShopGoodwill login succeeded")
+            return True
+        finally:
+            self.shopgoodwill_session.hooks["response"] = self.shopgoodwill_err_hook
+            self._logging_in = False
 
     @requires_auth
     def get_favorites(self, favorite_type: str = "open") -> Dict[int, Dict]:

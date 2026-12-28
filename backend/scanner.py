@@ -24,6 +24,7 @@ import ebay
 import filter as item_filter
 import profit as profit_calc
 import search_term
+import sgw_client_cache
 import shopgoodwill
 
 logger = logging.getLogger(__name__)
@@ -76,7 +77,10 @@ class Scanner:
                 "encrypted_password": os.getenv("SGW_ENCRYPTED_PASSWORD"),
             }
 
-        self.sgw = shopgoodwill.Shopgoodwill(auth_info)
+        self.sgw = sgw_client_cache.get_client(
+            "env",
+            lambda: shopgoodwill.Shopgoodwill(auth_info),
+        )
 
     def scan(self, refresh_deals: bool = False) -> dict:
         scan_id = db.log_scan_start()

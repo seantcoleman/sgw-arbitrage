@@ -31,6 +31,7 @@ import ebay
 import profit as profit_calc
 import search_term
 import shopgoodwill
+import sgw_client_cache
 from sgw_login_gate import BLOCKED_MESSAGE, SgwLoginBlocked, is_blocked, is_blocked_error
 from auth import RequireUser
 from db_conn import using_postgres
@@ -1306,50 +1307,57 @@ def _check_bid_results_for_owner(user_id: Optional[str]) -> None:
 
 
 def _get_sgw_client() -> shopgoodwill.Shopgoodwill:
-    if os.getenv("SGW_ENCRYPTED_USERNAME"):
-        auth_info = {
-            "encrypted_username": os.getenv("SGW_ENCRYPTED_USERNAME"),
-            "encrypted_password": os.getenv("SGW_ENCRYPTED_PASSWORD"),
-        }
-    else:
-        auth_info = {
-            "username": os.getenv("SGW_USERNAME", ""),
-            "password": os.getenv("SGW_PASSWORD", ""),
-        }
-    try:
+    def factory() -> shopgoodwill.Shopgoodwill:
+        if os.getenv("SGW_ENCRYPTED_USERNAME"):
+            auth_info = {
+                "encrypted_username": os.getenv("SGW_ENCRYPTED_USERNAME"),
+                "encrypted_password": os.getenv("SGW_ENCRYPTED_PASSWORD"),
+            }
+        else:
+            auth_info = {
+                "username": os.getenv("SGW_USERNAME", ""),
+                "password": os.getenv("SGW_PASSWORD", ""),
+            }
         return shopgoodwill.Shopgoodwill(auth_info)
+
+    try:
+        return sgw_client_cache.get_client("env", factory)
     except SgwLoginBlocked as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
 
 
 def _get_sgw_client_for_account(account_id: int) -> shopgoodwill.Shopgoodwill:
-    """Build a client from an encrypted sgw_accounts row (or env fallback)."""
+    """Reuse a logged-in client for this account, signing in only on a cache miss."""
     acct = db.get_sgw_account_secrets(account_id)
     if not acct:
         raise HTTPException(status_code=404, detail="SGW account not found")
     if acct.get("auth_source") == "env" or not acct.get("encrypted_username"):
         return _get_sgw_client()
-    try:
-        raw = crypto_creds.decrypt_secret(
-            acct["encrypted_username"],
-            acct["nonce"],
-            int(acct.get("key_version") or 1),
-        )
-        # Blob mode: JSON {"username","password"}; legacy: separate fields
-        if raw.strip().startswith("{"):
-            data = json.loads(raw)
-            username, password = data["username"], data["password"]
-        else:
-            username = raw
-            password = crypto_creds.decrypt_secret(
-                acct["encrypted_password"],
+
+    def factory() -> shopgoodwill.Shopgoodwill:
+        try:
+            raw = crypto_creds.decrypt_secret(
+                acct["encrypted_username"],
                 acct["nonce"],
                 int(acct.get("key_version") or 1),
             )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Could not decrypt SGW credentials: {e}")
-    try:
+            # Blob mode: JSON {"username","password"}; legacy: separate fields
+            if raw.strip().startswith("{"):
+                data = json.loads(raw)
+                username, password = data["username"], data["password"]
+            else:
+                username = raw
+                password = crypto_creds.decrypt_secret(
+                    acct["encrypted_password"],
+                    acct["nonce"],
+                    int(acct.get("key_version") or 1),
+                )
+        except Exception as e:
+            raise HTTPException(status_code=500, detail=f"Could not decrypt SGW credentials: {e}")
         return shopgoodwill.Shopgoodwill({"username": username, "password": password})
+
+    try:
+        return sgw_client_cache.get_client(f"account:{account_id}", factory)
     except SgwLoginBlocked as e:
         raise HTTPException(status_code=503, detail=str(e)) from e
 
@@ -1486,6 +1494,8 @@ def connect_sgw_account(req: SgwConnectRequest, user: RequireUser):
         key_version=key_ver,
         status="active",
     )
+    sgw_client_cache.invalidate(f"account:{account_id}")
+    sgw_client_cache.put(f"account:{account_id}", client)
     db.mark_sgw_account_verified(account_id, True)
     return {
         "success": True,
