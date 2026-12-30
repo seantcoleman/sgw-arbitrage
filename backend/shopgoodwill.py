@@ -39,7 +39,52 @@ _SHIPPING_AMOUNT_PATTERN = re.compile(
 _SGW_BUYERAPI_DOMAIN = "buyerapi.shopgoodwill.com"
 _SESSION_TTL_SECONDS = 45 * 60
 _SESSION_EXPIRY_SKEW_SECONDS = 120
+# Match the current ShopGoodwill website client, not the 2012 script default.
+SGW_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+SGW_VERSION_URL = "https://shopgoodwill.com/version.json"
+_FALLBACK_APP_VERSION = "6fc4349ae29e2ba5"
+_APP_VERSION_TTL_SECONDS = 10 * 60
+_app_version_cache = {"hash": None, "fetched_at": 0.0}
 logger = logging.getLogger(__name__)
+
+
+def sgw_browser_headers() -> Dict[str, str]:
+    """Headers used by the current ShopGoodwill website login."""
+    return {
+        "User-Agent": SGW_USER_AGENT,
+        "Accept": "application/json",
+        "Origin": "https://shopgoodwill.com",
+        "Referer": "https://shopgoodwill.com/signin",
+    }
+
+
+def current_app_version(session: Optional[requests.Session] = None) -> str:
+    """Return the live ShopGoodwill frontend hash used as appVersion."""
+    now = time.time()
+    cached = _app_version_cache.get("hash")
+    fetched_at = float(_app_version_cache.get("fetched_at") or 0)
+    if cached and now - fetched_at < _APP_VERSION_TTL_SECONDS:
+        return str(cached)
+
+    getter = session.get if session is not None else requests.get
+    try:
+        response = getter(SGW_VERSION_URL, timeout=_DEFAULT_TIMEOUT)
+        response.raise_for_status()
+        data = response.json()
+        app_hash = str((data or {}).get("hash") or "").strip()
+        if app_hash:
+            _app_version_cache["hash"] = app_hash
+            _app_version_cache["fetched_at"] = now
+            return app_hash
+    except Exception:
+        logger.warning("Could not refresh ShopGoodwill appVersion", exc_info=True)
+
+    if cached:
+        return str(cached)
+    return _FALLBACK_APP_VERSION
 
 
 def session_ttl_seconds() -> int:
@@ -137,10 +182,10 @@ class Shopgoodwill:
         self.shopgoodwill_session = TimeoutSession()
         self.shopgoodwill_session.owner = self
         self.shopgoodwill_session.cookies = IgnoreBuyerApiCookieJar()
-        self.shopgoodwill_session.headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 6.1; WOW64; rv:12.0) Gecko/20100101 Firefox/12.0"
-        }
+        self.shopgoodwill_session.headers = sgw_browser_headers()
         self.shopgoodwill_session.hooks["response"] = self.shopgoodwill_err_hook
+        # Password login must go to ShopGoodwill directly, not via HTTP(S)_PROXY.
+        self.shopgoodwill_session.trust_env = False
         self.logged_in = False
         self._auth_info = dict(auth_info) if auth_info else None
         self._logging_in = False
@@ -232,12 +277,11 @@ class Shopgoodwill:
     def login(self, username: str, password: str):
         raise_if_blocked()
         login_params = {
-            "browser": "firefox",
-            "remember": False,
-            "clientIpAddress": "0.0.0.4",
-            "appVersion": "00099a1be3bb023ff17d",
-            "username": username,
+            "userName": username,
             "password": password,
+            "remember": False,
+            "browser": SGW_USER_AGENT.lower(),
+            "appVersion": current_app_version(self.shopgoodwill_session),
         }
         self._logging_in = True
         self.shopgoodwill_session.hooks["response"] = None
